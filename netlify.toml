@@ -1,0 +1,12 @@
+[build]
+  command = "npm ci && npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# /equipe, /client et toutes les autres adresses ouvrent l'application
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
