@@ -17,12 +17,17 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
     const url = Deno.env.get('SUPABASE_URL')!;
-    const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
+    // Clé serveur fournie automatiquement par Supabase (ancienne « service_role » ou nouvelle clé secrète).
+    let key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    if (!key) { try { const all = JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') || '{}'); key = all.default || Object.values(all)[0] || ''; } catch { /* rien */ } }
+    if (!key) return json({ error: 'Clé serveur Supabase absente pour la fonction.' }, 500);
+    const admin = createClient(url, key as string, { auth: { persistSession: false } });
     // Qui appelle ? Seul un administrateur actif du CRM a le droit.
     const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
     const { data: { user } } = await admin.auth.getUser(token);
     if (!user) return json({ error: 'Session expirée, reconnecte-toi.' }, 401);
-    const { data: me } = await admin.from('profiles').select('role, active').eq('id', user.id).single();
+    const { data: me, error: meErr } = await admin.from('profiles').select('role, active').eq('id', user.id).maybeSingle();
+    if (meErr) return json({ error: 'Lecture du profil impossible : ' + meErr.message }, 500);
     if (!me || me.role !== 'admin' || !me.active) return json({ error: 'Réservé à l’administrateur.' }, 403);
 
     const b = await req.json();
@@ -33,10 +38,10 @@ Deno.serve(async (req) => {
       if (!['admin', 'member', 'client'].includes(b.role)) return json({ error: 'Rôle inconnu.' }, 400);
       if (b.role === 'client' && !b.client_id) return json({ error: 'Choisis le client de ce compte.' }, 400);
       const name = String(b.full_name || login).trim();
-      // Inscrit aussi l'accès dans la liste (utile si le crochet « liste d'accès » est activé).
-      await admin.from('access_list').upsert({ email: toEmail(login), role: b.role, client_id: b.role === 'client' ? b.client_id : null, full_name: name });
       const { data, error } = await admin.auth.admin.createUser({ email: toEmail(login), password: b.password, email_confirm: true, user_metadata: { full_name: name } });
       if (error) return json({ error: /already|registered|exists/i.test(error.message) ? 'Cet identifiant existe déjà.' : error.message }, 400);
+      // Garde une trace dans la liste d'accès (utile si le crochet « liste d'accès » est activé).
+      await admin.from('access_list').upsert({ email: toEmail(login), role: b.role, client_id: b.role === 'client' ? b.client_id : null, full_name: name });
       const patch = { role: b.role, client_id: b.role === 'client' ? b.client_id : null, full_name: name, initials: initials(name), login, active: true, ...(b.color ? { color: b.color } : {}) };
       const { data: profile, error: e2 } = await admin.from('profiles').update(patch).eq('id', data.user.id).select().single();
       if (e2) return json({ error: e2.message }, 400);

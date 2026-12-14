@@ -488,3 +488,83 @@ alter publication supabase_realtime add table
 -- Ajoute ton email comme administrateur AVANT de te connecter la première fois :
 -- insert into public.access_list (email, role, full_name) values ('ton-email@gmail.com', 'admin', 'Adil Ben Souda');
 -- Si ton compte existe déjà : update public.profiles set role = 'admin' where email = 'ton-email@gmail.com';
+
+-- Accès aux tables via l'API (certains nouveaux projets Supabase ne le donnent plus par défaut)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+grant execute on all functions in schema public to authenticated;
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant execute on all functions in schema public to service_role;
+
+-- Comptes déjà créés avant ce script : on leur crée un profil
+insert into public.profiles (id, email, full_name, role)
+select u.id, u.email, coalesce(a.full_name, split_part(u.email, '@', 1)), coalesce(a.role, 'pending')
+from auth.users u left join public.access_list a on a.email = lower(u.email)
+on conflict (id) do nothing;
+
+-- ======== Visibilité de l'équipe (14/12/2026) ========
+-- Équipe : chaque membre ne voit que les projets où il est assigné (ou qu'il a créés)
+create or replace function public.on_project(p uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select is_admin() or (is_staff() and exists (
+    select 1 from projects pr where pr.id = p and pr.space = 'agency' and (
+      pr.created_by = auth.uid()
+      or exists (select 1 from project_members pm where pm.project_id = pr.id and pm.profile_id = auth.uid()))))
+$$;
+create or replace function public.can_read_task(t uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select is_admin() or exists (
+    select 1 from tasks k where k.id = t and k.space = 'agency' and is_staff() and (
+      k.created_by = auth.uid()
+      or exists (select 1 from task_assignees a where a.task_id = k.id and a.profile_id = auth.uid())
+      or exists (select 1 from task_projects tp where tp.task_id = k.id and on_project(tp.project_id))))
+$$;
+create or replace function public.can_edit_task(t uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select can_read_task(t)
+$$;
+create or replace function public.can_read_client(c uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select is_admin() or exists (select 1 from projects p where p.client_id = c and p.deleted_at is null and on_project(p.id))
+$$;
+
+drop policy if exists clients_read on public.clients;
+create policy clients_read on public.clients for select using (can_read_client(id));
+drop policy if exists projects_read on public.projects;
+create policy projects_read on public.projects for select using (on_project(id) or client_owns_project(id));
+drop policy if exists projects_member_update on public.projects;
+create policy projects_member_update on public.projects for update
+  using (my_role() = 'member' and space = 'agency' and on_project(id)) with check (space = 'agency');
+drop policy if exists pm_read on public.project_members;
+create policy pm_read on public.project_members for select using (is_admin() or on_project(project_id));
+drop policy if exists pm_creator on public.project_members;
+create policy pm_creator on public.project_members for insert with check (
+  exists (select 1 from projects p where p.id = project_id and p.created_by = auth.uid()));
+drop policy if exists tasks_read on public.tasks;
+create policy tasks_read on public.tasks for select using (can_read_task(id) or (created_by = auth.uid() and space = 'agency'));
+drop policy if exists deliv_read on public.deliverables;
+create policy deliv_read on public.deliverables for select using (
+  on_project(project_id) or (client_owns_project(project_id) and status in ('sent','approved','changes')));
+drop policy if exists deliv_insert on public.deliverables;
+create policy deliv_insert on public.deliverables for insert with check (on_project(project_id));
+drop policy if exists deliv_update on public.deliverables;
+create policy deliv_update on public.deliverables for update using (on_project(project_id)) with check (on_project(project_id));
+drop policy if exists comments_read on public.comments;
+create policy comments_read on public.comments for select using (
+     (target_type = 'task' and can_read_task(target_id))
+  or (target_type = 'project' and on_project(target_id))
+  or (target_type = 'deliverable' and exists (select 1 from deliverables d where d.id = target_id and on_project(d.project_id)))
+  or (client_visible and (
+       (target_type = 'project' and client_owns_project(target_id))
+    or (target_type = 'deliverable' and exists (select 1 from deliverables d where d.id = target_id and client_owns_project(d.project_id))))));
+grant execute on function public.on_project(uuid), public.can_read_client(uuid) to authenticated;
+drop policy if exists tp_write on public.task_projects;
+create policy tp_write on public.task_projects for all using (can_edit_task(task_id))
+  with check (can_edit_task(task_id) and (is_admin() or on_project(project_id)));
+
+-- Sécurité : la vue du portail est en lecture seule, le crochet d'inscription n'est pas appelable par l'API
+revoke insert, update, delete on public.portal_tasks from anon, authenticated;
+revoke execute on function public.hook_before_user_created(jsonb) from public, anon, authenticated;

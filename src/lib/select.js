@@ -1,18 +1,37 @@
 import { OPEN_STATUSES } from './constants.js';
 import { today, ymd } from './dates.js';
+import { getState } from './store.js';
 
 const cache = new WeakMap();
 const group = (rows, key) => { const m = new Map(); rows.forEach((r) => { const k = r[key]; if (!m.has(k)) m.set(k, []); m.get(k).push(r); }); return m; };
 
 /** Index calculés une seule fois par version des données. */
 export function idx(data) {
-  if (cache.has(data)) return cache.get(data);
+  const me = getState().me;
+  const scopeId = me?.role === 'member' ? me.id : '';
+  const hit = cache.get(data);
+  if (hit && hit.scopeId === scopeId) return hit.i;
   const alive = (r) => !r.deleted_at;
-  const tasks = data.tasks.filter(alive);
-  const projects = data.projects.filter(alive);
-  const clients = data.clients.filter(alive);
-  const blocks = data.time_blocks.filter(alive);
-  const deliverables = data.deliverables.filter(alive);
+  let tasks = data.tasks.filter(alive);
+  let projects = data.projects.filter(alive);
+  let clients = data.clients.filter(alive);
+  let blocks = data.time_blocks.filter(alive);
+  let deliverables = data.deliverables.filter(alive);
+  if (scopeId) {
+    // Un membre de l'équipe ne voit que les projets où il est assigné (ou qu'il a créés),
+    // et les tâches de ces projets, celles qu'il a créées ou qui lui sont assignées. La base applique la même règle.
+    const mine = new Set(data.project_members.filter((m) => m.profile_id === scopeId).map((m) => m.project_id));
+    projects = projects.filter((p) => p.space === 'agency' && (mine.has(p.id) || p.created_by === scopeId));
+    const pids = new Set(projects.map((p) => p.id));
+    const assigned = new Set(data.task_assignees.filter((a) => a.profile_id === scopeId).map((a) => a.task_id));
+    const linked = new Set(data.task_projects.filter((tp) => pids.has(tp.project_id)).map((tp) => tp.task_id));
+    tasks = tasks.filter((t) => t.space === 'agency' && (t.created_by === scopeId || assigned.has(t.id) || linked.has(t.id)));
+    const tids = new Set(tasks.map((t) => t.id));
+    blocks = blocks.filter((b) => tids.has(b.task_id));
+    deliverables = deliverables.filter((d) => pids.has(d.project_id));
+    const cids = new Set(projects.map((p) => p.client_id));
+    clients = clients.filter((c) => cids.has(c.id));
+  }
   const byId = (rows) => new Map(rows.map((r) => [r.id, r]));
   const i = {
     tasks, projects, clients, blocks, deliverables,
@@ -26,7 +45,7 @@ export function idx(data) {
     eventsByDeliv: group(data.deliverable_events, 'deliverable_id'),
     staff: data.profiles.filter((p) => (p.role === 'admin' || p.role === 'member') && p.active),
   };
-  cache.set(data, i);
+  cache.set(data, { scopeId, i });
   return i;
 }
 
@@ -73,8 +92,7 @@ export const canEditTask = (i, me, t) => {
   if (me.role !== 'member' || t.space !== 'agency') return false;
   if (t.created_by === me.id || peopleOf(i, t.id).includes(me.id)) return true;
   const pids = projectIdsOf(i, t.id);
-  if (!pids.length) return true;
-  return pids.some((p) => (i.pmByProject.get(p) || []).some((m) => m.profile_id === me.id));
+  return pids.some((p) => (i.pmByProject.get(p) || []).some((m) => m.profile_id === me.id) || i.project.get(p)?.created_by === me.id);
 };
 
 /**

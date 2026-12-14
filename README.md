@@ -44,6 +44,7 @@ C'est elle qui crée les comptes à ta place. Elle garde la clé secrète de Sup
 2. Nomme la fonction exactement : `admin-users`.
 3. Efface le code d'exemple. Colle tout le contenu du fichier `admin-users-index.ts` (dans le zip du code : `supabase/functions/admin-users/index.ts`).
 4. Clique **Deploy function**.
+5. Laisse **Verify JWT** activé. Seulement si le CRM affiche une erreur « JWT » : ouvre la fonction → **Details** → désactive **Verify JWT** → **Save** (la fonction vérifie de toute façon elle-même que c'est bien toi, l'administrateur).
 
 Rien d'autre à régler. Les variables `SUPABASE_URL` et `SUPABASE_SERVICE_ROLE_KEY` sont fournies automatiquement par Supabase.
 
@@ -82,6 +83,18 @@ C'est en ligne :
 - clients : `https://horizon-crm.netlify.app/client`
 
 Pour mettre à jour le site plus tard : Netlify → **Deploys** → glisse le nouveau dossier (garde ton `config.js` rempli).
+
+## Étape 6 bis — Variante GitHub (mises à jour automatiques)
+
+Le code contient déjà `netlify.toml` (commande `npm run build`, dossier `dist`, redirections `/equipe` et `/client`) et `config.js` rempli.
+
+1. Sur [github.com](https://github.com) → **New repository** → nom `horizon-crm`, **Private** → **Create repository**.
+2. Sur la page du dépôt vide : **uploading an existing file**. Décompresse `horizon-crm-github.zip` et glisse **le contenu** du dossier `horizon-crm` (pas le dossier lui-même) → **Commit changes**.
+3. Netlify → **Add new site → Import an existing project → GitHub** → autorise Netlify → choisis `horizon-crm`.
+4. Netlify lit `netlify.toml` tout seul : ne change rien, clique **Deploy**. 1 à 2 minutes.
+5. Fais ensuite le point 5 de l'étape 6 (URL dans Supabase).
+
+Chaque modification envoyée sur GitHub remet le site à jour automatiquement.
 
 ## Étape 7 — Plus tard : ton nom de domaine (15 min + propagation)
 

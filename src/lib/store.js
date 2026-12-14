@@ -171,9 +171,11 @@ export async function adminUsers(action, body) {
   const sb = await supaClient();
   const { data, error } = await sb.functions.invoke('admin-users', { body: { action, ...body } });
   if (error) {
-    let msg = error.message;
-    try { msg = (await error.context.json()).error || msg; } catch { /* réponse sans détail */ }
-    if (/Failed to send|fetch|404/i.test(msg)) msg = 'La fonction « admin-users » n\u2019est pas encore installée dans Supabase (voir le guide, étape 3).';
+    let msg = error.message; const status = error.context?.status;
+    try { const j = await error.context.json(); msg = j.error || j.msg || j.message || msg; } catch { /* réponse sans détail */ }
+    if (status === 404 || /not found/i.test(msg)) msg = 'La fonction « admin-users » est introuvable dans Supabase : vérifie son nom exact (guide, étape 4).';
+    else if (status === 401 || /jwt/i.test(msg)) msg = 'Supabase refuse l\u2019appel : désactive « Verify JWT » dans les réglages de la fonction admin-users (guide, étape 4).';
+    else if (/Failed to send|fetch/i.test(msg)) msg = 'Impossible de joindre la fonction « admin-users » : est-elle bien déployée (guide, étape 4) ?';
     throw new Error(msg);
   }
   if (data?.error) throw new Error(data.error);
